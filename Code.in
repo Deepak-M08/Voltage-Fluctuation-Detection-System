@@ -1,0 +1,156 @@
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+#include <math.h>
+
+// LCD Configuration
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+
+// Pin Configuration
+const int SENSOR_PIN = A0;
+const int RELAY_PIN = 8;
+
+// Relay Configuration
+const bool RELAY_ACTIVE_LOW = true;
+
+// Voltage Protection Limits
+const float CAL_FACTOR = 1.0;
+const float LOW_CUTOFF = 200.0;
+const float HIGH_CUTOFF = 250.0;
+
+const float LOW_RECOVER = 210.0;
+const float HIGH_RECOVER = 245.0;
+const float NO_SUPPLY = 50.0;
+
+// Reconnection Delay
+const unsigned long RECONNECT_DELAY = 10000UL;
+
+bool loadOn = false;
+unsigned long stableSince = 0;
+
+// Relay Control Function
+void setRelay(bool on) {
+  digitalWrite(RELAY_PIN,
+    (on == RELAY_ACTIVE_LOW) ? LOW : HIGH);
+  loadOn = on;
+}
+
+// Voltage Measurement Function
+float readVoltage() {
+  unsigned long n = 0;
+  unsigned long sum = 0;
+  unsigned long sumSq = 0;
+  unsigned long t0 = millis();
+
+  while (millis() - t0 < 100) {
+    unsigned long s = analogRead(SENSOR_PIN);
+    sum += s;
+    sumSq += s * s;
+    n++;
+  }
+
+  if (n == 0) return 0;
+
+  float mean = (float)sum / n;
+  float var = (float)sumSq / n - mean * mean;
+
+  if (var < 0) var = 0;
+
+  return sqrt(var) * CAL_FACTOR;
+}
+
+// Initial Setup
+void setup() {
+  pinMode(RELAY_PIN, OUTPUT);
+
+  setRelay(false);
+
+  Serial.begin(9600);
+
+  lcd.init();
+  lcd.backlight();
+
+  lcd.setCursor(0, 0);
+  lcd.print("Voltage Monitor");
+
+  lcd.setCursor(0, 1);
+  lcd.print("TECH VOID");
+
+  delay(1500);
+}
+
+// Main Program
+void loop() {
+
+  float v = readVoltage();
+
+  float lowLimit =
+    loadOn ? LOW_CUTOFF : LOW_RECOVER;
+
+  float highLimit =
+    loadOn ? HIGH_CUTOFF : HIGH_RECOVER;
+
+  bool inRange =
+    (v >= lowLimit && v <= highLimit);
+
+  // Disconnect appliance during abnormal voltage
+  if (loadOn && !inRange) {
+    setRelay(false);
+    stableSince = 0;
+  }
+
+  // Reconnect after stable voltage
+  else if (!loadOn) {
+
+    if (inRange) {
+
+      if (stableSince == 0) {
+        stableSince = millis();
+      }
+
+      if (millis() - stableSince >= RECONNECT_DELAY) {
+        setRelay(true);
+      }
+
+    } else {
+      stableSince = 0;
+    }
+  }
+
+  // LCD Status
+  const char* status;
+
+  if (v < NO_SUPPLY)
+    status = "No Supply";
+
+  else if (v < lowLimit)
+    status = "LOW VOLTAGE!";
+
+  else if (v > highLimit)
+    status = "HIGH VOLTAGE!";
+
+  else if (loadOn)
+    status = "Status: Normal";
+
+  else
+    status = "Reconnecting...";
+
+  // Display Voltage
+  char line1[17];
+  char line2[17];
+
+  snprintf(line1, sizeof(line1),
+           "Voltage: %3d V ", (int)v);
+
+  snprintf(line2, sizeof(line2),
+           "%-16s", status);
+
+  lcd.setCursor(0, 0);
+  lcd.print(line1);
+
+  lcd.setCursor(0, 1);
+  lcd.print(line2);
+
+  // Serial Monitor
+  Serial.print("Voltage: ");
+  Serial.println(v);
+}
